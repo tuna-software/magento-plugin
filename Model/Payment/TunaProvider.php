@@ -148,11 +148,123 @@ class TunaProvider implements ConfigProviderInterface
         $this->_coreSession->start();
         $customerSessionID = $this->_coreSession->getCostumerID();
 
-        $customerSessionEmail = "";
+        $is3DSEnabled = $this->scopeConfig->getValue('payment/tuna_payment/options/enable_3ds') == '1';
+        $partnerAccount = (string)$this->scopeConfig->getValue('payment/tuna_payment/credentials/partner_account');
+        $quoteId = '';
+        try {
+            $quote = $this->checkoutSession->getQuote();
+            if ($quote && $quote->getId()) {
+                $quoteId = (string)$quote->getId();
+            }
+        } catch (\Exception $e) {
+            $quoteId = '';
+        }
+        // Fallback to a unique identifier if no quote is available yet.
+        if (empty($quoteId)) {
+            $quoteId = uniqid('tuna_', true);
+        }
+
         $billingAddresses = [];
+        $customerSessionEmail = "";
+        $customerSessionID = "";
         if ($customerSession->isLoggedIn()) {
             $customerSessionID = $customerSession->getCustomer()->getId() . '';
             $customerSessionEmail = $customerSession->getCustomer()->getEmail();
+        }
+
+        // The core session key "CostumerID" is unrelated to the current customer;
+        // make sure we do not override the real customer data loaded above.
+        $this->_coreSession->start();
+        $this->_coreSession->setCostumerID($customerSessionID);
+
+        // When 3DS is active, reuse a cached Tuna session for the current quote while
+        // it is fresh; otherwise force a new session so the MPI does not reject a
+        // partnerUniqueID that was already used for an expired/cancelled order.
+        // IMPORTANT: always load saved cards using the customer data above, not the
+        // coreSession value that is unrelated to the logged-in customer.
+        $tunaSessionCreatedAt = $this->checkoutSession->getTunaGatewaySessionCreatedAt();
+        $tunaSessionAgeMinutes = $tunaSessionCreatedAt ? (time() - strtotime($tunaSessionCreatedAt)) / 60 : null;
+        $cachedTunaSessionID = $this->checkoutSession->getTunaGatewaySessionId();
+        $cachedTunaSessionIs3dsTest = $this->checkoutSession->getTunaGatewaySessionIs3dsTest();
+        if (in_array($cachedTunaSessionIs3dsTest, [true, 1, '1', 'true'], true)) {
+            $cachedTunaSessionID = null;
+            $this->checkoutSession->unsTunaGatewaySessionId();
+            $this->checkoutSession->unsTunaGatewaySessionCreatedAt();
+            $this->checkoutSession->unsTunaGatewaySessionIs3dsTest();
+        }
+        $savedCreditCards = null;
+        if ($is3DSEnabled
+            && !empty($cachedTunaSessionID)
+            && (!is_numeric($tunaSessionAgeMinutes) || $tunaSessionAgeMinutes < 10)
+        ) {
+            // Session is still fresh; return it instead of creating a new one.
+            $tunaSessionID = $cachedTunaSessionID;
+
+            // Try to load saved cards for the cached session as well.
+            if ($customerSession->isLoggedIn()) {
+                $listUrl = 'https://token.' . $tokenDomainUsed . '/api/Token/List';
+                $listItem = ["SessionId" => $tunaSessionID];
+                try {
+                    $listClient = new Curl();
+                    $listClient->addHeader("Content-Type", "application/json");
+                    $listClient->post($listUrl, json_encode($listItem));
+                    $listResponseBody = $listClient->getBody();
+                    $listResponse = $this->jsonHelper->jsonDecode($listResponseBody);
+                    if (is_array($listResponse)
+                        && isset($listResponse["code"])
+                        && $listResponse["code"] == 1
+                        && isset($listResponse["tokens"])
+                    ) {
+                        $savedCreditCards = $listResponse["tokens"];
+                    }
+                } catch (\Exception $e) {
+                }
+            }
+
+            $config = [
+                'payment' => [
+                    'tunagateway' => [
+                        'sessionid' => $tunaSessionID,
+                        'useSandboxBundle' => $this->scopeConfig->getValue('payment/tuna_payment/options/endpoint_config') != 'production',
+                        'savedCreditCards' => $savedCreditCards,
+                        'customerId' => $customerSessionID,
+                        'customerEmail' => $customerSessionEmail,
+                        'is_user_logged_in' => $customerSession->isLoggedIn(),
+                        'allow_boleto' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_boleto'),
+                        'allow_crypto' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_crypto'),
+                        'allow_pix' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_pix'),
+                        'allow_link' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_link'),
+                        'allow_googlepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_googlepay'),
+                        'allow_applepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_applepay'),
+                        'tuna_active' => '0',
+                        'allow_card' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_card'),
+                        'enable_3ds' => $this->scopeConfig->getValue('payment/tuna_payment/options/enable_3ds'),
+                        'allow_pay_with_two_cards' => $this->scopeConfig->getValue('payment/tuna_payment/credit_card/allow_pay_with_two_cards'),
+                        'minimum_installment_value' => $this->scopeConfig->getValue('payment/tuna_payment/credit_card/minimum_installment_value'),
+                        'installments' =>  $this->scopeConfig->getValue('payment/tuna_payment/credit_card/installments'),
+                        'feeList'=>$this->getFee($this->scopeConfig->getValue('payment/tuna_payment/credit_card/installments')),
+                        'billingAddresses' => $billingAddresses,
+                        'internalSessionID' =>  $this->_session->getSessionId(),
+                        'title' => $this->scopeConfig->getValue('payment/tuna_payment/options/title'),
+                        'title_credit' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_credit'),
+                        'title_boleto' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_boleto'),
+                        'title_pix' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_pix'),
+                        'title_link' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_link'),
+                        'title_crypto' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_crypto'),
+                        'title_googlepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_googlepay'),
+                        'title_applepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/title_applepay'),
+                        'merchant_id_googlepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/merchant_id_googlepay'),
+                        'merchant_name_googlepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/merchant_name_googlepay'),
+                        'merchant_id_applepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/merchant_id_applepay')
+                    ]
+                ],
+                'tuna_payment' => $this->tunaPaymentMethod->getStandardCheckoutPaymentUrl(),
+                'countries' => $countries,
+            ];
+            return $config;
+        }
+
+        if ($customerSession->isLoggedIn()) {
             foreach ($customerSession->getCustomer()->getAddresses() as $address) {
                 $addressB  = preg_split("/(\r\n|\n|\r)/", $address["street"]);
                 $numberB = "";
@@ -194,12 +306,22 @@ class TunaProvider implements ConfigProviderInterface
                     "Email" => $customerSessionEmail,
                 ]
             ];
+
+            // When 3DS is active, Tuna requires extra session data so the MPI can tie
+            // device-data collection, tokenization and the Init request together.
+            if ($is3DSEnabled) {
+                $cItem["PaymentAccount"] = $partnerAccount;
+                $cItem["partneruniqueid"] = $quoteId;
+                $cItem["PartnerID"] = 2;
+            }
+
             $bodyJsonRequest = json_encode($cItem);
 
             /* Use Curl client */
             $httpClient = new Curl();
             $httpClient->addHeader("Content-Type", "application/json");
             $httpClient->addHeader("x-tuna-apptoken", (string)$this->scopeConfig->getValue('payment/tuna_payment/credentials/appKey'));
+            $httpClient->addHeader("x-tuna-account", $partnerAccount);
             $httpClient->post($url, $bodyJsonRequest);
             $responseBody = $httpClient->getBody();
 
@@ -222,6 +344,8 @@ class TunaProvider implements ConfigProviderInterface
 
                 $fallbackClient = new Curl();
                 $fallbackClient->addHeader("Content-Type", "application/json");
+                $fallbackClient->addHeader("x-tuna-apptoken", (string)$this->scopeConfig->getValue('payment/tuna_payment/credentials/appKey'));
+                $fallbackClient->addHeader("x-tuna-account", $partnerAccount);
                 $fallbackClient->post($fallbackUrl, $bodyJsonRequest);
                 $fallbackBody = $fallbackClient->getBody();
                 $fallbackResponse = $this->jsonHelper->jsonDecode($fallbackBody);
@@ -245,6 +369,15 @@ class TunaProvider implements ConfigProviderInterface
         }catch(\Exception $e)
         {
         }
+
+        // Persist the freshly created session so it can be reused while fresh,
+        // and cleared after a restore/cancel to avoid partnerUniqueID collisions.
+        if (!empty($tunaSessionID)) {
+            $this->checkoutSession->setTunaGatewaySessionId($tunaSessionID);
+            $this->checkoutSession->setTunaGatewaySessionCreatedAt(date('Y-m-d H:i:s'));
+            $this->checkoutSession->unsTunaGatewaySessionIs3dsTest();
+        }
+
         if ($tunaSessionID !== null && $customerSession->isLoggedIn()) {
             $url = 'https://token.' . $tokenDomainUsed . '/api/Token/List';
             $cItem = [
@@ -272,6 +405,8 @@ class TunaProvider implements ConfigProviderInterface
                     'sessionid' =>  $tunaSessionID,
                     'useSandboxBundle' => $this->scopeConfig->getValue('payment/tuna_payment/options/endpoint_config') != 'production',
                     'savedCreditCards' => ($response <> null && isset($response["code"]) && $response["code"] == 1 && isset($response["tokens"])) ? $response["tokens"] : null,
+                    'customerId' => $customerSessionID,
+                    'customerEmail' => $customerSessionEmail,
                     'is_user_logged_in' => $customerSession->isLoggedIn(),
                     'allow_boleto' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_boleto'),
                     'allow_crypto' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_crypto'),
@@ -281,6 +416,7 @@ class TunaProvider implements ConfigProviderInterface
                     'allow_applepay' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_applepay'),
                     'tuna_active' => '0',
                     'allow_card' => $this->scopeConfig->getValue('payment/tuna_payment/options/allow_card'),
+                    'enable_3ds' => $this->scopeConfig->getValue('payment/tuna_payment/options/enable_3ds'),
                     'allow_pay_with_two_cards' => $this->scopeConfig->getValue('payment/tuna_payment/credit_card/allow_pay_with_two_cards'),
                     'minimum_installment_value' => $this->scopeConfig->getValue('payment/tuna_payment/credit_card/minimum_installment_value'),
                     'installments' =>  $this->scopeConfig->getValue('payment/tuna_payment/credit_card/installments'),

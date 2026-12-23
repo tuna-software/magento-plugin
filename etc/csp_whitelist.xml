@@ -16,6 +16,11 @@
                 <value id="script-apple-cdn-wildcard" type="host">https://*.cdn-apple.com</value>
                 <value id="script-tuna-statics" type="host">https://storage.googleapis.com</value>
                 <value id="script-store-domain" type="host">https://store.construcode.com.br</value>
+                <value id="script-cardinal-commerce" type="host">https://*.cardinalcommerce.com</value>
+                <value id="script-cardinal-trusted" type="host">https://*.cardinaltrusted.com</value>
+                <value id="script-cardinal-suite" type="host">https://*.cardinalsuite.com</value>
+                <value id="script-cardinal-client-trusted" type="host">https://cas.client.cardinaltrusted.com</value>
+                <value id="script-cardinal-writer-stag" type="host">https://writer.cardinalcommerce.com</value>
              </values>
         </policy>
         <policy id="frame-src">
@@ -29,6 +34,12 @@
                 <value id="frame-apple-wildcard" type="host">https://*.apple.com</value>
                 <value id="frame-apple-cdn-wildcard" type="host">https://*.cdn-apple.com</value>
                 <value id="frame-store-domain" type="host">https://store.construcode.com.br</value>
+                <value id="frame-cardinal-commerce" type="host">https://*.cardinalcommerce.com</value>
+                <value id="frame-cardinal-trusted" type="host">https://*.cardinaltrusted.com</value>
+                <value id="frame-cardinal-suite" type="host">https://*.cardinalsuite.com</value>
+                <value id="frame-cardinal-client-trusted" type="host">https://cas.client.cardinaltrusted.com</value>
+                <value id="frame-cardinal-centinelapi" type="host">https://centinelapi.cardinalcommerce.com</value>
+                <value id="frame-data" type="host">data:</value>
              </values>
         </policy>
         <policy id="img-src">
@@ -43,6 +54,19 @@
                 <value id="img-apple-wildcard" type="host">https://*.apple.com</value>
                 <value id="img-apple-cdn-wildcard" type="host">https://*.cdn-apple.com</value>
                 <value id="img-store-domain" type="host">https://store.construcode.com.br</value>
+                <value id="img-cardinal-commerce" type="host">https://*.cardinalcommerce.com</value>
+                <value id="img-cardinal-trusted" type="host">https://*.cardinaltrusted.com</value>
+                <value id="img-cardinal-suite" type="host">https://*.cardinalsuite.com</value>
+                <value id="img-cardinal-client-trusted" type="host">https://cas.client.cardinaltrusted.com</value>
+                <value id="img-data" type="host">data:</value>
+            </values>
+        </policy>
+        <policy id="form-action">
+            <values>
+                <value id="form-action-self" type="host">'self'</value>
+                <value id="form-action-cardinal-commerce" type="host">https://*.cardinalcommerce.com</value>
+                <value id="form-action-cardinal-trusted" type="host">https://*.cardinaltrusted.com</value>
+                <value id="form-action-cardinal-suite" type="host">https://*.cardinalsuite.com</value>
             </values>
         </policy>
         <policy id="connect-src">
@@ -57,6 +81,12 @@
                 <value id="connect-apple-wildcard" type="host">https://*.apple.com</value>
                 <value id="connect-apple-cdn-wildcard" type="host">https://*.cdn-apple.com</value>
                 <value id="connect-store-domain" type="host">https://store.construcode.com.br</value>
+                <value id="connect-cardinal-commerce" type="host">https://*.cardinalcommerce.com</value>
+                <value id="connect-cardinal-trusted" type="host">https://*.cardinaltrusted.com</value>
+                <value id="connect-cardinal-suite" type="host">https://*.cardinalsuite.com</value>
+                <value id="connect-cardinal-client-trusted" type="host">https://cas.client.cardinaltrusted.com</value>
+                <value id="connect-cardinal-writer-stag" type="host">https://writer.cardinalcommerce.com</value>
+                <value id="connect-cardinal-centinelapi" type="host">https://centinelapi.cardinalcommerce.com</value>
             </values>
         </policy>
         <policy id="manifest-src">
@@ -65,13 +95,33 @@
                 <value id="manifest-self" type="host">'self'</value>
             </values>
         </policy>
-    </policies>
-    <policies>
         <policy id="style-src">
             <values>
                 <value id="style-store-domain" type="host">https://store.construcode.com.br</value>
                 <value id="style-google-fonts" type="host">https://fonts.googleapis.com</value>
                 <value id="style-google-fonts-gstatic" type="host">https://fonts.gstatic.com</value>
+            </values>
+        </policy>
+        <policy id="font-src">
+            <values>
+                <value id="font-data" type="host">data:</value>
+                <value id="font-self" type="host">'self'</value>
+                <value id="font-google-fonts" type="host">https://fonts.gstatic.com</value>
+                <value id="font-apple-wildcard" type="host">https://*.apple.com</value>
+                <value id="font-apple-cdn-wildcard" type="host">https://*.cdn-apple.com</value>
+            </values>
+        </policy>
+        <policy id="default-src">
+            <values>
+                <value id="default-self" type="host">'self'</value>
+                <value id="default-tuna-token-sandbox" type="host">https://token.tuna-demo.uy</value>
+                <value id="default-tuna-token" type="host">https://token.tunagateway.com</value>
+                <value id="default-tuna-engine" type="host">https://engine.tunagateway.com</value>
+                <value id="default-tuna-engine-sandbox" type="host">https://sandbox.tuna-demo.uy</value>
+                <value id="default-cardinal-commerce" type="host">https://*.cardinalcommerce.com</value>
+                <value id="default-cardinal-trusted" type="host">https://*.cardinaltrusted.com</value>
+                <value id="default-cardinal-suite" type="host">https://*.cardinalsuite.com</value>
+                <value id="default-cardinal-writer-stag" type="host">https://writer.cardinalcommerce.com</value>
             </values>
         </policy>
     </policies>

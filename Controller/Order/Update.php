@@ -212,6 +212,9 @@ class Update extends Action
             case 'P':
                 $status = ('tuna_PendingCapture');
                 break;
+            case '3DS':
+                $status = ('tuna_Pending3DS');
+                break;
             case 'D':
                 $status = ('tuna_PendingAntiFraud');
                 break;

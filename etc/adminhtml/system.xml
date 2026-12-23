@@ -64,6 +64,11 @@
 						<label>Allow credit card Payment</label>
 						<source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
 					</field>
+					<field id="enable_3ds" showInDefault="1" showInStore="1" showInWebsite="1" sortOrder="19" translate="label comment" type="select">
+						<label>Enable 3-D Secure (3DS) for credit card</label>
+						<comment><![CDATA[When enabled, the module uses Tuna custom order statuses (such as tuna_Pending3DS) to track the 3DS return flow. Make sure <strong>"Usar status customizados do módulo Tuna"</strong> is set to Yes; otherwise the 3DS flow may not be handled correctly.]]></comment>
+						<source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+					</field>
 					<field id="title_credit" showInDefault="1" showInStore="1" showInWebsite="1" sortOrder="20" translate="label" type="text">
 						<label>Title to Credit card</label>						
 					</field>	
@@ -132,6 +137,11 @@
 					</field>
 					<field id="antifraudConfig" showInDefault="1" showInStore="1" showInWebsite="1" sortOrder="34" translate="label" type="text">
 						<label>Antifraud configuration</label>
+					</field>
+					<field id="enable_debug_logging" showInDefault="1" showInStore="0" showInWebsite="0" sortOrder="35" translate="label comment" type="select">
+						<label>Enable Tuna API debug logging</label>
+						<comment><![CDATA[Append sanitized Init, Status and webhook request/response details to var/log/tuna_debug.log. Sensitive values are redacted. Keep disabled except while diagnosing an issue.]]></comment>
+						<source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
 					</field>
 					<field id="sort_order" showInDefault="1" showInStore="1" showInWebsite="1" sortOrder="60" translate="label" type="text">
 						<label>Sort Order</label>

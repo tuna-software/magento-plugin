@@ -18,6 +18,7 @@ class OrderStatusResolver extends AbstractHelper
         'tuna_Started'          => ['state' => Order::STATE_NEW,            'native' => 'pending'],
         'tuna_Authorized'       => ['state' => Order::STATE_PROCESSING,     'native' => 'processing'],
         'tuna_PendingCapture'   => ['state' => Order::STATE_PROCESSING,     'native' => 'processing'],
+        'tuna_Pending3DS'       => ['state' => Order::STATE_PROCESSING,     'native' => 'processing'],
         'tuna_PendingAntiFraud' => ['state' => Order::STATE_PAYMENT_REVIEW, 'native' => 'payment_review'],
         'tuna_Captured'         => ['state' => Order::STATE_COMPLETE,       'native' => 'complete'],
         'tuna_MoneyReceived'    => ['state' => Order::STATE_COMPLETE,       'native' => 'complete'],

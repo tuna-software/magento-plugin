@@ -78,6 +78,7 @@ class Request extends \Magento\Framework\App\Action\Action
                     'tuna_Authorized',
                     'tuna_Captured',
                     'tuna_PendingCapture',
+                    'tuna_Pending3DS',
                 ])
             ) {
 

@@ -12,9 +12,49 @@
             $block->getIsCrypto() == "true"
         );
     ?>
-    <?php if ($isSuccessStatus || $isPendingCaptureAllowed) { ?>
+    <?php $isPending3DS = $block->getIsPending3DS(); ?>
+    <!-- Tuna 3DS debug: isPending3DS=<?php echo $isPending3DS ? '1' : '0' ?> status=<?php echo $block->escapeHtml($block->getDebugOrderStatus()) ?> -->
+    <?php if ($isSuccessStatus || $isPendingCaptureAllowed || $isPending3DS) { ?>
 
         <h2><?php echo __('Pedido concluído # <span>%1</span>.', $block->escapeHtml($block->getOrderId())) ?></h2>
+
+        <?php if ($isPending3DS) { ?>
+            <h3><?php echo __('Validação 3-D Secure') ?></h3>
+            <p><?php echo __('O desafio de autenticação 3-D Secure foi iniciado no checkout. Se você fechou a janela, entre em contato com o suporte.') ?></p>
+            <p style="color:#999999;"><?php echo __('Aguardando confirmação do pagamento...') ?></p>
+            <script>
+                (function () {
+                    function doPoll(purchaseid) {
+                        countPoll++;
+                        jQuery.ajax({
+                            type: "POST",
+                            data: {
+                                partnerUniqueId: purchaseid,
+                                fetch: false
+                            },
+                            cache: false,
+                            url: "/tunagateway/order/paymentvalidation",
+                            success: function(data) {
+                                if (data == "OK1" || countPoll > 200) {
+                                    clearTimeout(timeout);
+                                    window.location.reload();
+                                }
+                                timeout = setTimeout(function() {
+                                    doPoll(purchaseid);
+                                }, 6000);
+                            },
+                            error: function(data) {
+                                clearTimeout(timeout);
+                            }
+                        });
+                    }
+                    var countPoll = 0;
+                    var timeout = setTimeout(function() {
+                        doPoll("<?php echo $block->getOrderId() ?>");
+                    }, 6000);
+                })();
+            </script>
+        <?php } ?>
 
         <?php if ($block->getIsBoleto() == "true") { ?>
             <button   class="action primary checkout"  style="width:250px;margin-top:5px" onclick="window.open('<?php echo __($block->escapeHtml($block->getBoletoURL()))?>')" onclick="true"><?php echo __('Baixar boleto de pagamento'); ?></button>                        
@@ -34,7 +74,7 @@
                             fetch: false
                         },
                         cache: false,
-                        url: "/tunagateway/order/pixvalidation",
+                        url: "/tunagateway/order/paymentvalidation",
                         success: function(data) {
                             if (data == "OK1" || countPoll > 200) {
                                 clearTimeout(timeout);
@@ -90,7 +130,7 @@
                             fetch: false
                         },
                         cache: false,
-                        url: "/tunagateway/order/pixvalidation",
+                        url: "/tunagateway/order/paymentvalidation",
                         success: function(data) {
                             if (data == "OK1" || countPoll > 200) {
                                 clearTimeout(timeout);
@@ -192,7 +232,7 @@
                             fetch: false
                         },
                         cache: false,
-                        url: "/tunagateway/order/pixvalidation",
+                        url: "/tunagateway/order/paymentvalidation",
                         success: function(data) {
                             if (data == "OK1" || countPoll > 200) {
                                 clearTimeout(timeout);

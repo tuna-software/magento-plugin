@@ -5,5 +5,8 @@
             <block class="Tuna\TunaGateway\Block\TunaScriptLoader" name="tunaScriptLoader"/>
             <block class="Tuna\TunaGateway\Block\AntifraudResolver" name="antifraudResolver" template="Tuna_TunaGateway::antifraud_injector.phtml"/>
         </referenceContainer>
+        <referenceBlock name="head.additional">
+            <block class="Tuna\TunaGateway\Block\TunaLibraryLoader" name="tunaGlobalLibrary"/>
+        </referenceBlock>
     </body>
 </page>

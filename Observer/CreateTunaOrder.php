@@ -10,7 +10,9 @@ use Magento\Sales\Model\Order\Email\Sender\InvoiceSender;
 use Magento\Framework\HTTP\Client\Curl;
 use Magento\Store\Model\StoreManagerInterface; // Add this import
 use Tuna\TunaGateway\Helper\MarketplaceSplitResolver;
+use Tuna\TunaGateway\Helper\OrderFinancialReconciler;
 use Tuna\TunaGateway\Helper\OrderStatusResolver;
+use Tuna\TunaGateway\Helper\TunaDebugLogger;
 
 class CreateTunaOrder implements ObserverInterface
 {
@@ -28,7 +30,10 @@ class CreateTunaOrder implements ObserverInterface
     protected $curlClient;
     protected $storeManager; // Add property for StoreManagerInterface
     protected $marketplaceSplitResolver;
+    protected $orderFinancialReconciler;
     protected $orderStatusResolver;
+    protected $tunaDebugLogger;
+    protected $isCreditCardPayment = false;
 
     public function __construct(
         \Magento\Framework\App\Config\ScopeConfigInterface $scopeConfigInterface,
@@ -43,7 +48,9 @@ class CreateTunaOrder implements ObserverInterface
         Curl $curlClient,
         StoreManagerInterface $storeManager, // Inject StoreManagerInterface
         MarketplaceSplitResolver $marketplaceSplitResolver,
-        OrderStatusResolver $orderStatusResolver
+        OrderFinancialReconciler $orderFinancialReconciler,
+        OrderStatusResolver $orderStatusResolver,
+        TunaDebugLogger $tunaDebugLogger
     ) {
         $this->_scopeConfig = $scopeConfigInterface;
         $this->_session = $sessionManager;
@@ -62,7 +69,9 @@ class CreateTunaOrder implements ObserverInterface
         $this->curlClient = $curlClient;
         $this->storeManager = $storeManager; // Assign StoreManagerInterface
         $this->marketplaceSplitResolver = $marketplaceSplitResolver;
+        $this->orderFinancialReconciler = $orderFinancialReconciler;
         $this->orderStatusResolver = $orderStatusResolver;
+        $this->tunaDebugLogger = $tunaDebugLogger;
     }
 
     function roundDown($decimal, $precision)
@@ -138,6 +147,7 @@ class CreateTunaOrder implements ObserverInterface
             $walletTokenProvider = $paymentAdditionalInfo["wallet_token_provider"] ?? '';
             $walletToken = $paymentAdditionalInfo["wallet_token"] ?? '';
             $isWalletPayment = $isGooglePayPayment || $isApplePayPayment;
+            $this->isCreditCardPayment = $paymentMethodCode === 'credit' && !$isWalletPayment;
 
             if ($isWalletPayment && empty($walletTokenProvider)) {
                 $walletTokenProvider = $isGooglePayPayment ? 'GooglePay' : 'ApplePay';
@@ -177,6 +187,26 @@ class CreateTunaOrder implements ObserverInterface
                 $juros = $valorTotalComJuros / $valorTotal;
                 $valorTotal = round($valorTotalComJuros, 2);
             }
+
+            if (abs($valorTotal - (float)$order->getGrandTotal()) > 0.01) {
+                if ($valorTotal > $order->getGrandTotal()) {
+                    $order->addStatusHistoryComment(
+                        'Acréscimo de R$ ' . number_format($valorTotal - $order->getGrandTotal(), 2, ",", ".") . ' em juros'
+                    );
+                } else {
+                    $order->addStatusHistoryComment(
+                        'Desconto de R$ ' . number_format($valorTotal - $order->getGrandTotal(), 2, ",", ".")
+                    );
+                }
+                $order->setGrandTotal($valorTotal);
+                $baseToOrderRate = (float)$order->getBaseToOrderRate();
+                if ($baseToOrderRate <= 0) {
+                    $baseToOrderRate = 1.0;
+                }
+                $order->setBaseGrandTotal(round($valorTotal / $baseToOrderRate, 2));
+                $order->save();
+            }
+
             $shippingValue = 0;
             try{
                 $shippingValue = $order->getBaseShippingAmount();
@@ -251,6 +281,26 @@ class CreateTunaOrder implements ObserverInterface
                 $documentType = "CNPJ";
             }
             $paymentMethods = [];
+
+            // When 3DS is active, regenerate a fresh Tuna session right before Init
+            // so the MPI receives the current PartnerUniqueID/PartnerID and the
+            // frontend can update the TunaJS V2 instance with the returned sessionId.
+            $initSessionId = $tokenSessionParam;
+            $enable3ds = $this->_scopeConfig->getValue('payment/tuna_payment/options/enable_3ds');
+            if ($this->isCreditCardPayment && $enable3ds == "1") {
+                $regeneratedSessionId = $this->regenerateTunaSessionFor3DS(
+                    $order,
+                    [
+                        'id' => $customerID,
+                        'name' => $fullName,
+                        'email' => $billing["email"],
+                    ]
+                );
+                if (!empty($regeneratedSessionId)) {
+                    $initSessionId = $regeneratedSessionId;
+                }
+            }
+
             if (!$isBoletoPayment) {
                 if (
                     !$isPixPayment
@@ -322,37 +372,53 @@ class CreateTunaOrder implements ObserverInterface
 
                             $brandName = $creditCard->credit_card_brand ?? 'Unknown';
 
+                            $cardInfo = [
+                                "TokenProvider" => "Tuna",
+                                "CardNumber" => "",
+                                "CardHolderName" => $cardHolderName,
+                                "BrandName" => $brandName,
+                                "ExpirationMonth" => $expirationMonth,
+                                "ExpirationYear" => $expirationYear,
+                                "Token" => $creditCardToken,
+                                "TokenSingleUse" => $isNewCustomer ? 1 : 0,
+                                "SaveCard" => false,
+                                "BillingInfo" => [
+                                    "Document" => $buyerDocument,
+                                    "DocumentType" => $documentType,
+                                    "Address" => [
+                                        "Street" => $billingAddress,
+                                        "Number" => $numberB,
+                                        "Complement" => $complementB,
+                                        "Neighborhood" => "Centro",
+                                        "City" => $billing["city"],
+                                        "State" => $this->getStateCode($billing["region"]),
+                                        "Country" => $billing["country_id"] != null ? $billing["country_id"] : "BR",
+                                        "PostalCode" => $billing["postcode"],
+                                        "Phone" => $billing["telephone"]
+                                    ]
+                                ]
+                            ];
+
+                            $authenticationInformation = null;
+                            $threeDSAuthReferenceId = $creditCard->three_ds_auth_reference_id ?? null;
+                            $threeDSAuthTransactionId = $creditCard->three_ds_auth_transaction_id ?? null;
+                            if (!empty($threeDSAuthReferenceId) && !empty($threeDSAuthTransactionId)) {
+                                $authenticationInformation = [
+                                    'Code' => $initSessionId,
+                                    'ReferenceId' => $threeDSAuthReferenceId,
+                                    'TransactionId' => $threeDSAuthTransactionId,
+                                ];
+                            }
+
                             $paymentMethod = [
                                 "PaymentMethodType" => "1",
                                 "amount" => $creditCardAmount,
                                 "Installments" => $creditCard->credit_card_installments,
-                                "CardInfo" => [
-                                    "TokenProvider" => "Tuna",
-                                    "CardNumber" => "",
-                                    "CardHolderName" => $cardHolderName,
-                                    "BrandName" => $brandName,
-                                    "ExpirationMonth" => $expirationMonth,
-                                    "ExpirationYear" => $expirationYear,
-                                    "Token" => $creditCardToken,
-                                    "TokenSingleUse" => $isNewCustomer ? 1 : 0,
-                                    "SaveCard" => false,
-                                    "BillingInfo" => [
-                                        "Document" => $buyerDocument,
-                                        "DocumentType" => $documentType,
-                                        "Address" => [
-                                            "Street" => $billingAddress,
-                                            "Number" => $numberB,
-                                            "Complement" => $complementB,
-                                            "Neighborhood" => "Centro",
-                                            "City" => $billing["city"],
-                                            "State" => $this->getStateCode($billing["region"]),
-                                            "Country" => $billing["country_id"] != null ? $billing["country_id"] : "BR",
-                                            "PostalCode" => $billing["postcode"],
-                                            "Phone" => $billing["telephone"]
-                                        ]
-                                    ]
-                                ]
+                                "CardInfo" => $cardInfo
                             ];
+                            if ($authenticationInformation !== null) {
+                                $paymentMethod['AuthenticationInformation'] = $authenticationInformation;
+                            }
                             $paymentMethods[] = $paymentMethod;
                         }
                     }
@@ -425,7 +491,7 @@ class CreateTunaOrder implements ObserverInterface
             $url  = 'https://' . $this->_tunaEndpointDomain . '/api/Payment/Init';
             $requestbody = [
                 'PartnerUniqueID' => $orderId,
-                'TokenSession' =>  $tokenSessionParam,
+                'TokenSession' =>  $initSessionId,
                 'Customer' => [
                     'Email' => $billing["email"],
                     'Name' => $fullName,
@@ -456,13 +522,42 @@ class CreateTunaOrder implements ObserverInterface
             ];
             try {
                 $bodyJsonRequest = json_encode($requestbody);
+                $partnerAccount = (string)$this->_scopeConfig->getValue('payment/tuna_payment/credentials/partner_account');
+                $this->tunaDebugLogger->log('payment.init.request', [
+                    'orderId' => $orderId,
+                    'endpoint' => $url,
+                    'method' => 'POST',
+                    'headers' => [
+                        'Content-Type' => 'application/json',
+                        'x-tuna-apptoken' => $configuredAppKey,
+                        'x-tuna-account' => $partnerAccount,
+                    ],
+                    'body' => $bodyJsonRequest,
+                ]);
                 $this->curlClient->addHeader("Content-Type", "application/json");
                 $this->curlClient->addHeader("x-tuna-apptoken", $configuredAppKey);
-                $this->curlClient->addHeader("x-tuna-account", (string)$this->_scopeConfig->getValue('payment/tuna_payment/credentials/partner_account'));
-                $this->curlClient->post($url, $bodyJsonRequest); // Use Curl client to send POST request
-                $body = $this->curlClient->getBody(); // Get the response body
+                $this->curlClient->addHeader("x-tuna-account", $partnerAccount);
+                try {
+                    $this->curlClient->post($url, $bodyJsonRequest);
+                    $body = $this->curlClient->getBody();
+                } catch (\Throwable $exception) {
+                    $this->tunaDebugLogger->log('payment.init.error', [
+                        'orderId' => $orderId,
+                        'endpoint' => $url,
+                        'exception' => get_class($exception),
+                    ]);
+                    throw $exception;
+                }
+                $this->tunaDebugLogger->log('payment.init.response', [
+                    'orderId' => $orderId,
+                    'endpoint' => $url,
+                    'httpStatus' => method_exists($this->curlClient, 'getStatus') ? $this->curlClient->getStatus() : null,
+                    'body' => $body,
+                ]);
 
                 $response = $this->jsonHelper->unserialize($body);
+                // Keep a raw copy before normalizing keys so 3DS data is saved in the original casing expected by TunaJS.
+                $rawResponse = is_array($response) ? $response : [];
                 $response = $this->normalizeResponseKeys($response);
                 if (!is_array($response)) {
                     $response = [];
@@ -473,6 +568,66 @@ class CreateTunaOrder implements ObserverInterface
                 $responseMethods = isset($response['methods']) && is_array($response['methods']) ? $response['methods'] : [];
                 $firstMethod = isset($responseMethods[0]) && is_array($responseMethods[0]) ? $responseMethods[0] : [];
 
+                // Detecta desafio 3DS antes de tratar os demais status
+                // A Tuna pode retornar threeDSInfo ou setupPayerInfo conforme o ambiente/versão.
+                $threeDSInfo = $firstMethod['threedsinfo']
+                    ?? $firstMethod['threeDSInfo']
+                    ?? $firstMethod['setupPayerInfo']
+                    ?? $firstMethod['setup_payer_info']
+                    ?? $firstMethod['setuppayerinfo']
+                    ?? null;
+
+                // Use the original-cased setupPayerInfo for the frontend modal.
+                $rawFirstMethod = isset($rawResponse['methods'][0]) && is_array($rawResponse['methods'][0])
+                    ? $rawResponse['methods'][0]
+                    : [];
+                $threeDSInfoRaw = $rawFirstMethod['threeDSInfo']
+                    ?? $rawFirstMethod['setupPayerInfo']
+                    ?? $rawFirstMethod['setuppayerinfo']
+                    ?? null;
+                $enable3ds = $this->_scopeConfig->getValue('payment/tuna_payment/options/enable_3ds');
+                $this->tunaDebugLogger->log('payment.init.3ds_decision', [
+                    'orderId' => $orderId,
+                    'paymentMethodCode' => $paymentMethodCode,
+                    'isCreditCardPayment' => $this->isCreditCardPayment,
+                    'enable_3ds' => $enable3ds,
+                    'responseStatus' => $responseStatus,
+                    'hasThreeDSInfo' => !empty($threeDSInfo),
+                    'threeDSInfoKeys' => $threeDSInfo ? array_keys((array)$threeDSInfo) : null,
+                    'firstMethodStatus' => $firstMethod['status'] ?? null,
+                    'firstMethodKeys' => array_keys($firstMethod),
+                    'responseKeys' => array_keys($response),
+                ]);
+                $is3DSChallenge = $this->isCreditCardPayment
+                    && $enable3ds == "1"
+                    && !empty($threeDSInfo)
+                    && ($responseStatus === 'C' || $responseStatus === 'P' || $responseStatus === '0');
+
+                if ($is3DSChallenge) {
+                    $payment = $order->getPayment();
+                    $additionalData = $payment->getAdditionalInformation() ?: [];
+                    $additionalData['tuna_endpoint_config'] = $this->_scopeConfig->getValue('payment/tuna_payment/options/endpoint_config');
+                    $additionalData['tuna_3ds_session_id'] = $initSessionId;
+                    $additionalData['tuna_3ds_info'] = $this->jsonHelper->serialize($threeDSInfoRaw ?: $threeDSInfo);
+                    $additionalData['tuna_3ds_method_id'] = $rawResponse['methods'][0]['methodId']
+                        ?? $rawResponse['methods'][0]['id']
+                        ?? $responseMethods[0]['id']
+                        ?? $responseMethods[0]['methodid']
+                        ?? null;
+                    $additionalData['tuna_3ds_payment_key'] = $rawResponse['paymentKey']
+                        ?? $response['paymentkey']
+                        ?? $response['paymentKey']
+                        ?? null;
+                    $payment->setData('additional_information', $additionalData);
+                    $payment->save();
+                    $this->orderStatusResolver->apply($order, 'tuna_Pending3DS');
+                    $order->addStatusHistoryComment(
+                        __('Pedido aguardando conclusão do desafio 3-D Secure.')
+                    );
+                    $order->save();
+                    return;
+                }
+
                 switch ($responseStatus) {
                     case '0':
                         $this->orderStatusResolver->apply($order, 'tuna_Started');
@@ -481,7 +636,7 @@ class CreateTunaOrder implements ObserverInterface
                         $this->orderStatusResolver->apply($order, 'tuna_Authorized');
                         break;
                     case '2':
-
+                        $this->orderFinancialReconciler->synchronizePaidTotals($order, $response);
                         if ( $this->_scopeConfig->getValue('payment/tuna_payment/options/auto_invoice')=="1"){
                             if ($order->canInvoice()) {
                                 try{
@@ -505,48 +660,84 @@ class CreateTunaOrder implements ObserverInterface
                         $this->orderStatusResolver->apply($order, 'tuna_Captured');
                         break;
                     case '3':
+                        $this->orderFinancialReconciler->synchronizePaidTotals($order, $response);
+                        $this->orderFinancialReconciler->createRefundCreditmemo($order, $response, true, 'refund');
                         $this->orderStatusResolver->apply($order, 'tuna_Refunded');
                         break;
                     case '4':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_Denied');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento negado pelo banco emissor.'));
                         break;
                     case '5':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_Cancelled');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento cancelado.'));
                         break;
                     case '-1':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_Cancelled');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento cancelado.'));
                         break;
                     case '6':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_Expired');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento expirado.'));
                         break;
                     case '7':
+                        $this->orderFinancialReconciler->synchronizePaidTotals($order, $response);
+                        $this->orderFinancialReconciler->createRefundCreditmemo($order, $response, true, 'chargeback');
                         $this->orderStatusResolver->apply($order, 'tuna_Chargeback');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento negado pelo banco emissor.'));
                         break;
                     case '8':
+                        $this->orderFinancialReconciler->synchronizePaidTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_MoneyReceived');
                         break;
                     case '9':
+                        if (!$this->orderFinancialReconciler->hasPartialRefundMetadata($response)) {
+                            $this->tunaDebugLogger->log('payment.init.partial_refund.waiting_for_metadata', [
+                                'orderId' => $orderId,
+                            ]);
+                            $this->orderStatusResolver->apply($order, 'tuna_PendingCapture');
+                            $order->addStatusHistoryComment(
+                                __('A Tuna informou reembolso parcial sem valor e identificador para reconciliacao.')
+                            );
+                            break;
+                        }
+                        $this->orderFinancialReconciler->synchronizePaidTotals($order, $response);
+                        $this->orderFinancialReconciler->createRefundCreditmemo(
+                            $order,
+                            $response,
+                            false,
+                            'partial_refund'
+                        );
                         $this->orderStatusResolver->apply($order, 'tuna_PartialCancel');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento cancelado.'));
                         break;
                     case 'A':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_Error');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Tente novamente.'));
                         break;
                     case 'B':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_RedFlag');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Tente novamente.'));
                         break;
@@ -587,7 +778,9 @@ class CreateTunaOrder implements ObserverInterface
                         $this->orderStatusResolver->apply($order, 'tuna_PendingAntiFraud');
                         break;
                     case 'E':
+                        $this->orderFinancialReconciler->synchronizeCancellationTotals($order, $response);
                         $this->orderStatusResolver->apply($order, 'tuna_DeniedAntiFraud');
+                        $order->save();
                         $this->_checkoutSession->restoreQuote();
                         throw new \Magento\Framework\Exception\LocalizedException(__('Falha na operação. Pagamento negado pelo banco emissor.'));
                         break;
@@ -641,14 +834,6 @@ class CreateTunaOrder implements ObserverInterface
                 }
             } catch (\Exception $e) {
                 throw $e;
-            }
-            if ($valorTotal != $order->getGrandTotal()) {
-                if ($valorTotal - $order->getGrandTotal()>0){
-                    $order->addStatusHistoryComment('Acréscimo de R$ ' . number_format($valorTotal - $order->getGrandTotal(), 2, ",", ".") . ' em juros');
-                }else{
-                    $order->addStatusHistoryComment('Desconto de R$ ' . number_format($valorTotal - $order->getGrandTotal(), 2, ",", ".") . '');
-                }
-                $order->setGrandTotal($valorTotal);
             }
             $order->addStatusHistoryComment('Valor total da compra: R$ ' . number_format($valorTotal, 2, ",", "."));
             $order->save();
@@ -802,6 +987,71 @@ class CreateTunaOrder implements ObserverInterface
         }
 
         return $normalized;
+    }
+
+    /**
+     * Regenerate a Tuna session for 3DS flows, linking it to the current order.
+     *
+     * @param \Magento\Sales\Model\Order $order
+     * @param array $customerData
+     * @return string|null
+     */
+    private function regenerateTunaSessionFor3DS($order, array $customerData)
+    {
+        $isProduction = $this->_scopeConfig->getValue('payment/tuna_payment/options/endpoint_config') == 'production';
+        $domain = $isProduction ? 'tunagateway.com' : 'tuna-demo.uy';
+        $url = 'https://token.' . $domain . '/api/Token/NewSession';
+        $partnerAccount = (string)$this->_scopeConfig->getValue('payment/tuna_payment/credentials/partner_account');
+        $appKey = (string)$this->_scopeConfig->getValue('payment/tuna_payment/credentials/appKey');
+
+        $payload = [
+            "Customer" => [
+                "ID" => $customerData['id'] ?? '',
+                "Name" => $customerData['name'] ?? '',
+                "Email" => $customerData['email'] ?? '',
+            ],
+            "PaymentAccount" => $partnerAccount,
+            "partneruniqueid" => $order->getIncrementId(),
+            "PartnerID" => 2,
+        ];
+
+        try {
+            $client = new Curl();
+            $requestBody = $this->jsonHelper->serialize($payload);
+            $this->tunaDebugLogger->log('token.new_session_3ds.request', [
+                'orderId' => $order->getIncrementId(),
+                'endpoint' => $url,
+                'method' => 'POST',
+                'headers' => [
+                    'Content-Type' => 'application/json',
+                    'x-tuna-apptoken' => $appKey,
+                    'x-tuna-account' => $partnerAccount,
+                ],
+                'body' => $requestBody,
+            ]);
+            $client->addHeader("Content-Type", "application/json");
+            $client->addHeader("x-tuna-apptoken", $appKey);
+            $client->addHeader("x-tuna-account", $partnerAccount);
+            $client->post($url, $requestBody);
+            $body = $client->getBody();
+            $this->tunaDebugLogger->log('token.new_session_3ds.response', [
+                'orderId' => $order->getIncrementId(),
+                'endpoint' => $url,
+                'httpStatus' => method_exists($client, 'getStatus') ? $client->getStatus() : null,
+                'body' => $body,
+            ]);
+            $response = $this->jsonHelper->unserialize($body);
+            if (is_array($response) && !empty($response['sessionId'])) {
+                return $response['sessionId'];
+            }
+        } catch (\Exception $e) {
+            $this->tunaDebugLogger->log('token.new_session_3ds.error', [
+                'orderId' => $order->getIncrementId(),
+                'exception' => get_class($e),
+            ]);
+        }
+
+        return null;
     }
 
     private function extractGuid($value)

@@ -35,6 +35,7 @@ class InstallData implements InstallDataInterface
             'tuna_Error'            => __('Erro'),
             'tuna_RedFlag'          => __('Erro*'),
             'tuna_PendingCapture'   => __('Pendente'),
+            'tuna_Pending3DS'       => __('Aguardando validação 3DS'),
             'tuna_PendingAntiFraud' => __('Em análise'),
             'tuna_DeniedAntiFraud'  => __('Negada*')
         ];
@@ -57,7 +58,7 @@ class InstallData implements InstallDataInterface
             }
             
             // Processando
-            elseif (in_array($code, ['tuna_Authorized', 'tuna_PendingCapture'])) {
+            elseif (in_array($code, ['tuna_Authorized', 'tuna_PendingCapture', 'tuna_Pending3DS'])) {
                 $tmpState = 'processing';
             }
             
